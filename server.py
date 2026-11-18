@@ -134,6 +134,20 @@ def read_file(path, default=""):
         return default
 
 
+def fan_stats():
+    """Read the Pi PWM fan tachometer and commanded power, without controlling it."""
+    for hwmon in sorted(glob.glob(f"{SYS}/class/hwmon/hwmon*")):
+        if read_file(f"{hwmon}/name") not in ("pwmfan", "pwm-fan"):
+            continue
+        raw = read_file(f"{hwmon}/fan1_input")
+        if not raw.isdigit():
+            continue
+        pwm = read_file(f"{hwmon}/pwm1")
+        return {"rpm": int(raw),
+                "power_pct": round(int(pwm) / 255 * 100) if pwm.isdigit() and int(pwm) <= 255 else None}
+    return None
+
+
 def cpu_times():
     """Per-core (busy, total) jiffies from /proc/stat.
 
@@ -1135,6 +1149,7 @@ class Sampler:
             "cpu": {"cores": cores,
                     "avg": round(sum(cores) / len(cores), 1) if cores else 0,
                     "freq_mhz": int(freq_raw) // 1000 if freq_raw.isdigit() else 0},
+            "fan": fan_stats(),
             "temp_c": int(temp_raw) / 1000 if temp_raw.isdigit() else None,
             "mem": {"total": mem_total, "used": mem_used,
                     "swap_total": mi.get("SwapTotal", 0),

@@ -102,6 +102,14 @@
   .ring .sub { position: absolute; left: 0; right: 0; bottom: -20px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--dim); }
 
   /* disks */
+  .fan-vital { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--card-edge); }
+  .fan-vital .fan-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; font-family: var(--mono); font-size: 12px; }
+  .fan-vital .fan-label { color: var(--dim); font-size: 10px; letter-spacing: .14em; }
+  .fan-vital b { margin-left: auto; font-size: 14px; }
+  .fan-vital .fan-power { color: var(--dim); font-size: 11px; }
+  .fan-vital .fan-track { height: 4px; margin-top: 8px; background: rgba(255,255,255,.07); border-radius: 3px; overflow: hidden; }
+  .fan-vital .fan-track i { display: block; height: 100%; width: 0; background: var(--violet); transition: width .6s ease; }
+
   .disk { margin-bottom: 12px; }
   .disk .row { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 12.5px; margin-bottom: 5px; }
   .disk .row span:last-child { color: var(--dim); }
@@ -324,6 +332,10 @@
       <div class="rings" style="padding-bottom:22px">
         <div class="ring" id="ringTemp"></div>
         <div class="ring" id="ringMem"></div>
+      </div>
+      <div class="fan-vital" aria-label="Cooling fan">
+        <div class="fan-row"><span class="fan-label">FAN</span><b id="fanRpm">–</b><span class="fan-power" id="fanPower">Waiting for sensor</span></div>
+        <div class="fan-track" aria-hidden="true"><i id="fanBar"></i></div>
       </div>
     </div>
 
@@ -598,6 +610,12 @@ const heat = p => p < 55 ? "var(--green)" : p < 75 ? "var(--amber)" : "var(--red
    and mutated in place afterwards — only disks/containers re-render HTML. */
 let coreEls = null, ifaceEls = {};
 
+function renderFan(fan) {
+  $("fanRpm").textContent = fan ? fan.rpm.toLocaleString("en-US") + " RPM" : "Unavailable";
+  $("fanPower").textContent = !fan ? "No fan sensor" : fan.power_pct == null ? "Power unavailable" : fan.power_pct + "% power";
+  $("fanBar").style.width = (fan && fan.power_pct != null ? fan.power_pct : 0) + "%";
+}
+
 function render(s) {
   $("host").textContent = s.host;
   $("uptime").textContent = fmtUp(s.uptime);
@@ -633,6 +651,7 @@ function render(s) {
   }
   const mp = s.mem.used/s.mem.total*100;
   setMem(mp, mp.toFixed(0)+"%", fmtBytes(s.mem.used)+" / "+fmtBytes(s.mem.total), heat(mp));
+  renderFan(s.fan);
 
   // swap
   $("swap").textContent = s.mem.swap_total

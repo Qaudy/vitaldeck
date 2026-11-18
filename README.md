@@ -18,6 +18,9 @@ Panels:
 - **CPU** — live sparkline, per-core usage bars, and current clock speed
 - **Temperature** — ring gauge (green → amber → red), configurable unit (°C/°F) and throttle point
 - **Memory** — ring gauge of used RAM
+- **Fan** — live Raspberry Pi PWM fan RPM and commanded power percentage in Vitals. Reads the `pwmfan` hwmon device by name through `HOST_SYS`, not a hardcoded hwmon index. Zero RPM is shown as stopped; absent/unreadable sensors show Unavailable. Read-only monitoring: this never changes fan control. Power percentage is PWM duty, not a percentage of rated RPM.
+
+Fan regression checks: `python3 -m unittest test_fan -v` and `node test_fan_ui.js` (Node is needed only for the UI test).
 - **Network** — per-interface rx/tx throughput sparklines
 - **Disks** — usage bars for every real volume above your configured size threshold
 - **Disk health (SMART)** — per-drive SMART status, temperature, age, and wear; hides itself when SMART can't be read
