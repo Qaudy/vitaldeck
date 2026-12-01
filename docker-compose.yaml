@@ -5,8 +5,8 @@ services:
     # build: .
     container_name: vitaldeck
     restart: unless-stopped
-    # host networking: /proc/net/dev follows the reader's namespace, so this
-    # is the only way to see the Pi's real interfaces (also exposes :8800)
+    # host networking exposes :8800 directly; bridge mode with `ports:` (e.g.
+    # bound to a Tailscale IP) also works since /proc/1/net/dev reads host NICs
     network_mode: host
     environment:
       HOST_PROC: /host/proc

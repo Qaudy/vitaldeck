@@ -301,6 +301,10 @@
     .cselect-btn, .cselect-opt { padding-top: 11px; padding-bottom: 11px; }
     .swatch input[type=color] { width: 44px; height: 32px; }
   }
+  @media (prefers-reduced-motion: reduce) {
+    .aurora i { animation: none; }
+    *, *::before, *::after { transition-duration: 0.01ms !important; }
+  }
 </style>
 </head>
 <body>
@@ -451,6 +455,10 @@
       <label class="field"><span>Chat ID</span>
         <input type="text" id="telegramChatId" placeholder="-1001234567890" autocomplete="off"></label>
       <p style="font-size:12px;color:var(--dim);margin-top:2px">Create a bot with @BotFather to get a token. Message the bot, then call <code style="font-family:var(--mono)">getUpdates</code> to find your Chat ID. Both Discord and Telegram use the same severity minimum above.</p>
+      <div style="display:flex;align-items:center;gap:12px;margin-top:14px">
+        <button class="btn ghost" id="testAlertBtn" type="button">Send test alert</button>
+        <span id="testAlertMsg" style="font-size:12.5px;color:var(--dim)"></span>
+      </div>
     </div>
 
     <div class="tabpane" data-pane="links" hidden>
@@ -511,7 +519,7 @@ const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(
 // Display config fetched from /api/config — drives temp unit, throttle point,
 // disk warn colour, and tagline. Defaults here match the server DEFAULTS so
 // the page renders correctly even if the config fetch fails.
-let _cfg = { temp_unit: "C", temp_throttle_c: 85, disk_warn_pct: 80 };
+let _cfg = { temp_unit: "C", temp_throttle_c: 85, disk_warn_pct: 80, tick_seconds: 2 };
 
 // Sparkline history lives client-side: the server only ever sends the latest
 // snapshot, and each open tab accumulates its own rolling window.
@@ -611,7 +619,9 @@ const heat = p => p < 55 ? "var(--green)" : p < 75 ? "var(--amber)" : "var(--red
 let coreEls = null, ifaceEls = {};
 
 function renderFan(fan) {
+  const stalled = Boolean(fan && fan.rpm === 0 && fan.power_pct != null && fan.power_pct > 0);
   $("fanRpm").textContent = fan ? fan.rpm.toLocaleString("en-US") + " RPM" : "Unavailable";
+  $("fanRpm").style.color = stalled ? "var(--red)" : "";
   $("fanPower").textContent = !fan ? "No fan sensor" : fan.power_pct == null ? "Power unavailable" : fan.power_pct + "% power";
   $("fanBar").style.width = (fan && fan.power_pct != null ? fan.power_pct : 0) + "%";
 }
@@ -627,7 +637,7 @@ function render(s) {
   cpuHist.push(s.cpu.avg); if (cpuHist.length > HIST) cpuHist.shift();
   drawSpark($("cpuSpark"), cpuHist, cssVar("--spark_cpu"), true);
 
-  if (!coreEls) {
+  if (!coreEls || coreEls.length !== s.cpu.cores.length) {
     $("cores").innerHTML = s.cpu.cores.map((_,i) =>
       `<div class="core">c${i} <span></span><div class="bar"><i></i></div></div>`).join("");
     coreEls = [...$("cores").children];
@@ -640,7 +650,7 @@ function render(s) {
   // temp ring — scale against configured throttle point, display in chosen unit
   if (s.temp_c != null) {
     const tc = s.temp_c, throttle = _cfg.temp_throttle_c || 85;
-    const pct = tc / throttle * 100;
+    const pct = Math.max(0, tc / throttle * 100);
     const color = tc < 60 ? "var(--cyan)" : tc < 75 ? "var(--amber)" : "var(--red)";
     if (_cfg.temp_unit === "F") {
       const tf = tc * 9/5 + 32, thrF = (throttle * 9/5 + 32).toFixed(0);
@@ -648,6 +658,8 @@ function render(s) {
     } else {
       setTemp(pct, tc.toFixed(1)+"°C", `throttles @ ${throttle}°C`, color);
     }
+  } else {
+    setTemp(0, "N/A", "no sensor", "var(--dim)");
   }
   const mp = s.mem.used/s.mem.total*100;
   setMem(mp, mp.toFixed(0)+"%", fmtBytes(s.mem.used)+" / "+fmtBytes(s.mem.total), heat(mp));
@@ -657,7 +669,14 @@ function render(s) {
   $("swap").textContent = s.mem.swap_total
     ? fmtBytes(s.mem.swap_used)+" / "+fmtBytes(s.mem.swap_total) : "none";
 
-  // network
+  // network — prune vanished interfaces, then update active ones
+  for (const name of Object.keys(ifaceEls)) {
+    if (!(name in s.net)) {
+      ifaceEls[name].remove();
+      delete ifaceEls[name];
+      delete netHist[name];
+    }
+  }
   for (const [name, v] of Object.entries(s.net)) {
     if (!netHist[name]) {
       netHist[name] = [];
@@ -800,6 +819,7 @@ async function startDashboard() {
     _cfg.temp_unit       = cfg.data.temp_unit      || "C";
     _cfg.temp_throttle_c = cfg.data.temp_throttle_c ?? 85;
     _cfg.disk_warn_pct   = cfg.data.disk_warn_pct  ?? 80;
+    _cfg.tick_seconds    = cfg.data.tick_seconds   ?? 2;
   }
   const links = await api("GET", "/api/links");
   if (links.ok) renderLinks(links.data);
@@ -866,11 +886,18 @@ let _openSelect = null;   // the currently-open .cselect wrapper (for outside-cl
 function _closeOpenSelect() {
   if (!_openSelect) return;
   _openSelect.querySelector(".cselect-menu").hidden = true;
+  const b = _openSelect.querySelector(".cselect-btn");
+  if (b) b.setAttribute("aria-expanded", "false");
   _openSelect.classList.remove("open");
   _openSelect = null;
 }
 document.addEventListener("click", _closeOpenSelect);
-document.addEventListener("keydown", e => { if (e.key === "Escape") _closeOpenSelect(); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    if (_openSelect) _closeOpenSelect();
+    else if (!$("settings").hidden) closeSettings();
+  }
+});
 
 function enhanceSelect(sel) {
   if (!sel || sel.dataset.enhanced) return;
@@ -881,8 +908,11 @@ function enhanceSelect(sel) {
   wrap.appendChild(sel);
   const btn = document.createElement("button");
   btn.type = "button"; btn.className = "cselect-btn";
+  btn.setAttribute("aria-haspopup", "listbox");
+  btn.setAttribute("aria-expanded", "false");
   const menu = document.createElement("div");
   menu.className = "cselect-menu"; menu.hidden = true;
+  menu.setAttribute("role", "listbox");
   wrap.append(btn, menu);
 
   const curLabel = () => {
@@ -896,6 +926,8 @@ function enhanceSelect(sel) {
     [...sel.options].forEach(o => {
       const item = document.createElement("div");
       item.className = "cselect-opt" + (o.value === sel.value ? " sel" : "");
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", o.value === sel.value ? "true" : "false");
       item.textContent = o.textContent;
       item.addEventListener("click", () => {
         if (sel.value !== o.value) {
@@ -906,7 +938,9 @@ function enhanceSelect(sel) {
       });
       menu.appendChild(item);
     });
-    menu.hidden = false; wrap.classList.add("open"); _openSelect = wrap;
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    wrap.classList.add("open"); _openSelect = wrap;
   };
   btn.addEventListener("click", e => {
     e.stopPropagation();            // don't let the document closer eat this click
@@ -1047,6 +1081,7 @@ function openSettings() {
         $(id).dispatchEvent(new Event("change"));
       });
       $("saveMsg").textContent = "";
+      $("testAlertMsg").textContent = "";
       $("settings").hidden = false;
     });
 }
@@ -1084,6 +1119,12 @@ function closeSettings() {
 
 async function saveSettings() {
   const num = v => v.trim() === "" ? null : Number(v);
+  const numOr = (v, fb) => {
+    const s = String(v ?? "").trim();
+    if (s === "") return fb;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : fb;
+  };
   const alerts = {
     containers: { enabled: $("ctrToggle").checked },
     webhook: {
@@ -1101,11 +1142,11 @@ async function saveSettings() {
     name:            $("setName").value,
     tagline:         $("setTagline").value,
     temp_unit:       $("setTempUnit").value,
-    temp_throttle_c: Number($("setThrottle").value)  || 85,
-    disk_warn_pct:   Number($("setDiskWarn").value)  ?? 80,
+    temp_throttle_c: numOr($("setThrottle").value, 85),
+    disk_warn_pct:   numOr($("setDiskWarn").value, 80),
     smart_enabled:   $("setSmart").checked,
-    tick_seconds:    Number($("setTick").value)      || 2,
-    disk_min_gb:     Number($("setDiskMin").value)   ?? 1,
+    tick_seconds:    numOr($("setTick").value, 2),
+    disk_min_gb:     numOr($("setDiskMin").value, 1),
     iface_skip:      $("setIfaceSkip").value.trim(),
     alerts,
     theme,
@@ -1136,6 +1177,7 @@ async function saveSettings() {
     _cfg.temp_unit       = config.temp_unit;
     _cfg.temp_throttle_c = config.temp_throttle_c;
     _cfg.disk_warn_pct   = config.disk_warn_pct;
+    _cfg.tick_seconds    = config.tick_seconds;
     const fresh = await api("GET", "/api/links"); if (fresh.ok) renderLinks(fresh.data);
     $("saveMsg").textContent = "Saved ✓";
   } else {
@@ -1166,7 +1208,26 @@ $("cpBtn").addEventListener("click", async () => {
 $("gear").addEventListener("click", openSettings);
 $("settingsClose").addEventListener("click", closeSettings);
 $("settingsCancel").addEventListener("click", closeSettings);
+$("settings").addEventListener("click", e => { if (e.target === $("settings")) closeSettings(); });
 $("saveBtn").addEventListener("click", saveSettings);
+$("testAlertBtn").addEventListener("click", async () => {
+  $("testAlertBtn").disabled = true;
+  $("testAlertMsg").style.color = "var(--dim)";
+  $("testAlertMsg").textContent = "Sending…";
+  const r = await api("POST", "/api/alerts/test", {
+    discord_url: $("webhookUrl").value.trim(),
+    telegram_bot_token: $("telegramToken").value.trim(),
+    telegram_chat_id: $("telegramChatId").value.trim(),
+  });
+  $("testAlertBtn").disabled = false;
+  if (r.ok) {
+    $("testAlertMsg").style.color = "var(--green)";
+    $("testAlertMsg").textContent = "Test alert sent ✓";
+  } else {
+    $("testAlertMsg").style.color = "var(--red)";
+    $("testAlertMsg").textContent = (r.data && r.data.error) || "Test alert failed.";
+  }
+});
 $("addLink").addEventListener("click", () => addLinkRow());
 $("addCat").addEventListener("click", () => addCatRow());
 function commitNewCat() { addCat($("newCatName").value); $("newCatName").value = ""; $("newCatName").focus(); }
@@ -1212,12 +1273,15 @@ function _onSseMessage() {
 function _startStaleWatch() {
   if (_staleTimer) return;
   _staleTimer = setInterval(() => {
+    const tick = _cfg.tick_seconds || 2;
+    const warnSec = Math.max(5, Math.ceil(tick * 2.5));
+    const dimSec  = Math.max(10, Math.ceil(tick * 5));
     const age = Math.floor((Date.now() - _lastSeen) / 1000);
-    if (age >= 5) {
+    if (age >= warnSec) {
       $("staleLabel").textContent = `last seen ${age}s ago`;
       $("staleLabel").style.display = "";
     }
-    if (age >= 10) document.querySelector(".grid").style.opacity = "0.6";
+    if (age >= dimSec) document.querySelector(".grid").style.opacity = "0.6";
   }, 1000);
 }
 

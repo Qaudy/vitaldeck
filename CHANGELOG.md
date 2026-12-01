@@ -6,6 +6,44 @@ All notable changes to vitaldeck are documented here.
 
 ## [Unreleased]
 
+### Added — Diagnostics, Hardening & Test Suite
+
+- **Test alert button & endpoint (`POST /api/alerts/test`)** — verify Discord and Telegram
+  webhook configuration directly from Settings → Alerts with immediate error feedback.
+- **Comprehensive stdlib test suite (`test_server.py`)** — unit and end-to-end HTTP/SSE
+  coverage for `/proc` & `/sys` parsers, SMART probing, config/link/category sanitizers,
+  alert state transitions, Telegram HTML escaping, auth & rate limiting, CSRF `Origin`
+  checks, and DOM contracts.
+- **Stalled-fan indicator & `prefers-reduced-motion` support** — highlights `0 RPM` in red
+  when PWM power > 0%, shows `N/A` when no thermal sensor exists, closes Settings on
+  `Escape` or backdrop click, and disables background aurora animations when reduced motion
+  is requested.
+
+### Fixed — Diagnostics, Hardening & Test Suite
+
+- **Host network stats in bridge/port-mapped containers** — `net_bytes()` now reads
+  `{PROC}/1/net/dev` before falling back to `{PROC}/net/dev`, so containers bound to a
+  specific IP/port (without `network_mode: host`) report the host's real NICs instead of
+  the container veth.
+- **Quiet HTTP/1.1 keep-alive disconnects** — `Handler.handle()` and `_send()` suppress
+  client `ConnectionResetError` / `BrokenPipeError` exceptions so idle browser socket resets
+  no longer flood container logs.
+- **Thermal sensor & disk mount edge cases** — missing `thermal_zone0` now returns `None`
+  instead of `0.0 °C`, signed/sub-zero millidegree values parse cleanly, `disk_min_gb < 1`
+  (including `0`) is respected by `disks()`, `/dev/loop*` and `squashfs` mounts are skipped
+  to avoid false 100% disk alerts, and octal escapes (e.g. `\040`) in `/proc/mounts` are
+  decoded.
+- **Startup latency & cadence scaling** — `Sampler` takes its initial sample before sleeping
+  so large `tick_seconds` settings never delay port binding past Docker `HEALTHCHECK`, scales
+  Docker (~4 s) and SMART (~60 s) polling to wall-clock time, and scales the UI stale-feed
+  warning/dimming thresholds with `tick_seconds`.
+- **Config, webhook, auth & SSE hardening** — rejects `NaN`/`Infinity` JSON constants,
+  enforces `warn <= crit` alert thresholds, restricts `discord_url` to non-loopback
+  `https://` targets, HTML-escapes host and container names in Telegram alerts, blocks
+  cross-origin/cross-port `POST` requests via `Origin` header validation, re-verifies session
+  validity on active `/events` SSE streams, evicts stale pre-lockout rate-limit entries, and
+  defers `Sampler` initialization so importing `server.py` in tests has no side effects.
+
 ### Added — Phase 4
 
 - **Disk health (SMART) panel** — a new dashboard card showing per-drive SMART status:

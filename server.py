@@ -13,8 +13,10 @@ import copy
 import glob
 import hashlib
 import hmac
+import html
 import http.cookies
 import json
+import math
 import os
 import re
 import secrets
@@ -24,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,9 +37,19 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 # to ./data for bare-metal runs. seed_data() fills it from the baked examples on
 # first launch, so a fresh install works with zero config files (Jellyfin-style).
 DATA = os.environ.get("DATA_DIR", os.path.join(BASE, "data"))
-# precedence: argv (bare-metal `python3 server.py 9000`) > $PORT (container
-# convention) > 8800. argv wins so the documented CLI usage still works.
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", "8800"))
+
+
+def _resolve_port(argv=None):
+    """Precedence: CLI arg (`python3 server.py 9000`) > $PORT > 8800.
+    Only treat argv[1] as a port when running as __main__ or when numeric, so
+    importing server.py under `python3 -m unittest` never crashes on test args."""
+    args = sys.argv if argv is None else argv
+    if len(args) > 1 and (args[1].isdigit() or __name__ == "__main__"):
+        return int(args[1])
+    return int(os.environ.get("PORT", "8800"))
+
+
+PORT = _resolve_port()
 TICK = 2.0          # seconds between samples
 DOCKER_EVERY = 2    # sample docker every N ticks → every 4s (it forks a
                     # process, so kept off the every-tick /proc hot path)
@@ -168,20 +181,41 @@ def cpu_times():
     return cores
 
 
+def cpu_temp_c():
+    """Read SoC temperature in °C from thermal_zone0, or None if unavailable.
+
+    Uses an empty default (not "0") so hardware without thermal_zone0 returns
+    None instead of a bogus 0.0 °C, and parses signed ints for sub-zero temps.
+    """
+    raw = read_file(f"{SYS}/class/thermal/thermal_zone0/temp")
+    if not raw:
+        return None
+    try:
+        return int(raw) / 1000
+    except ValueError:
+        return None
+
+
 def net_bytes():
     """{iface: (rx_bytes, tx_bytes)} cumulative counters from /proc/net/dev.
 
     Format: two header lines, then "iface: rx_bytes ... [8 cols] tx_bytes ...".
     Counters only ever grow; throughput = delta / elapsed time (Sampler).
+    /proc/net symlinks to /proc/self/net (the reader's network namespace), so
+    prefer /proc/1/net/dev to see the host's real NICs even without host-net.
     """
     out = {}
-    for line in read_file(f"{PROC}/net/dev").splitlines()[2:]:
+    raw = read_file(f"{PROC}/1/net/dev") or read_file(f"{PROC}/net/dev")
+    for line in raw.splitlines()[2:]:
+        if ":" not in line:
+            continue
         name, rest = line.split(":", 1)
         name = name.strip()
         if IFACE_SKIP.match(name):
             continue
         f = rest.split()
-        out[name] = (int(f[0]), int(f[8]))  # col 0 = rx bytes, col 8 = tx bytes
+        if len(f) >= 9:
+            out[name] = (int(f[0]), int(f[8]))  # col 0 = rx bytes, col 8 = tx bytes
     return out
 
 
@@ -194,23 +228,41 @@ def meminfo():
     return mi
 
 
-def disks():
-    """Usage for every real block-device mount ≥ 1 GB.
+_MOUNT_ESC_RE = re.compile(r"\\([0-7]{3})")
+_PSEUDO_FS = frozenset({"squashfs", "iso9660", "erofs", "udf"})
 
-    Filters: device must live under /dev/ (drops tmpfs/overlay/proc etc.),
-    each device counted once (bind mounts share a device), and volumes under
-    1 GB are noise (boot partitions, squashfs snaps).
+
+def _unescape_mount(path):
+    """Decode octal escapes (e.g. \\040 for space) used in /proc/mounts."""
+    return _MOUNT_ESC_RE.sub(lambda m: chr(int(m.group(1), 8)), path)
+
+
+def disks(min_gb=1):
+    """Usage for every real block-device mount >= `min_gb` GB.
+
+    Filters: device must live under /dev/ (excluding loop/ram devices and
+    read-only image filesystems like squashfs snaps that always show 100% full),
+    each device counted once (bind mounts share a device), and volumes below
+    `min_gb` (default 1 GB) are skipped.
     """
     out = []
     seen = set()
+    min_bytes = max(float(min_gb), 0.0) * (1 << 30)
     # /proc/mounts symlinks to /proc/self/mounts, which follows the *reader's*
     # mount namespace even through a bind mount — /proc/1/mounts does not.
     mounts = read_file(f"{PROC}/1/mounts") or read_file(f"{PROC}/mounts")
     for line in mounts.splitlines():
-        dev, mnt, fstype = line.split()[:3]
-        if not dev.startswith("/dev/") or dev in seen:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        dev, raw_mnt, fstype = parts[:3]
+        if (not dev.startswith("/dev/")
+                or dev.startswith(("/dev/loop", "/dev/ram"))
+                or fstype in _PSEUDO_FS
+                or dev in seen):
             continue
         seen.add(dev)
+        mnt = _unescape_mount(raw_mnt)
         try:
             # in a container the host's "/" is visible at HOST_ROOT, so the
             # host path "/mnt/storage" is stat'd as "/host/root/mnt/storage"
@@ -218,7 +270,7 @@ def disks():
         except OSError:
             continue
         total = st.f_blocks * st.f_frsize
-        if total < 1 << 30:  # skip tiny pseudo-volumes
+        if total <= 0 or total < min_bytes:
             continue
         free = st.f_bavail * st.f_frsize
         out.append({"mount": mnt, "total": total, "used": total - free})
@@ -752,13 +804,30 @@ def sanitize_categories(incoming):
     return {"categories": categories, "rules": rules, "overrides": overrides}, None
 
 
+def _is_finite_num(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+
+
 def _num_or_none(v):
-    """A threshold is a non-negative number, or None to disable that level."""
+    """A threshold is a finite non-negative number, or None to disable that level."""
     if v is None:
         return True, None
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if not _is_finite_num(v):
         return False, None
-    return (0 <= v <= 1000), v
+    return (0 <= v <= 1000), float(v)
+
+
+def _valid_webhook_url(url):
+    """Allow empty string (disabled) or an https:// URL to a non-loopback host."""
+    if not url:
+        return True
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost", "0.0.0.0", "::1") or host.startswith(("127.", "169.254.")):
+        return False
+    return True
 
 
 def sanitize_config(incoming):
@@ -784,13 +853,13 @@ def sanitize_config(incoming):
 
     if "temp_throttle_c" in incoming:
         v = incoming.get("temp_throttle_c")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0 < v <= 200):
+        if not _is_finite_num(v) or not (0 < v <= 200):
             return None, "temp_throttle_c must be a number between 0 and 200"
         cfg["temp_throttle_c"] = float(v)
 
     if "disk_warn_pct" in incoming:
         v = incoming.get("disk_warn_pct")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0 <= v <= 100):
+        if not _is_finite_num(v) or not (0 <= v <= 100):
             return None, "disk_warn_pct must be a number between 0 and 100"
         cfg["disk_warn_pct"] = float(v)
 
@@ -799,13 +868,13 @@ def sanitize_config(incoming):
 
     if "tick_seconds" in incoming:
         v = incoming.get("tick_seconds")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0.5 <= v <= 60):
+        if not _is_finite_num(v) or not (0.5 <= v <= 60):
             return None, "tick_seconds must be a number between 0.5 and 60"
         cfg["tick_seconds"] = float(v)
 
     if "disk_min_gb" in incoming:
         v = incoming.get("disk_min_gb")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        if not _is_finite_num(v) or not (0 <= v <= 1_000_000):
             return None, "disk_min_gb must be a non-negative number"
         cfg["disk_min_gb"] = float(v)
 
@@ -823,13 +892,17 @@ def sanitize_config(incoming):
             sub = a.get(metric)
             if not isinstance(sub, dict):
                 continue
-            cur = alerts.get(metric) if isinstance(alerts.get(metric), dict) else {}
+            cur = dict(DEFAULTS["alerts"][metric])
+            if isinstance(alerts.get(metric), dict):
+                cur.update(alerts[metric])
             for level in ("warn", "crit"):
                 if level in sub:
                     ok, val = _num_or_none(sub[level])
                     if not ok:
                         return None, f"alerts.{metric}.{level} must be a number or null"
                     cur[level] = val
+            if cur.get("warn") is not None and cur.get("crit") is not None and cur["warn"] > cur["crit"]:
+                return None, f"alerts.{metric}.warn must not exceed crit"
             alerts[metric] = cur
         if isinstance(a.get("containers"), dict) and "enabled" in a["containers"]:
             alerts.setdefault("containers", {})["enabled"] = bool(a["containers"]["enabled"])
@@ -838,6 +911,8 @@ def sanitize_config(incoming):
             wh = alerts.setdefault("webhook", {})
             if "discord_url" in wh_in:
                 url = str(wh_in["discord_url"] or "").strip()[:512]
+                if not _valid_webhook_url(url):
+                    return None, "discord_url must be a valid https:// webhook URL"
                 wh["discord_url"] = url
             if "min_severity" in wh_in:
                 if wh_in["min_severity"] not in ("warn", "crit"):
@@ -1010,22 +1085,24 @@ def post_telegram(token, chat_id, html):
 def format_alert_telegram(ev):
     """Render one alert event as a Telegram HTML message."""
     unit = "°C" if ev["metric"] == "temp" else "%"
-    name = ev["metric"].upper()
-    host = ev.get("host") or "host"
+    name = html.escape(str(ev["metric"]).upper())
+    host = html.escape(str(ev.get("host") or "host"))
     if ev["kind"] == "recovery":
         return f"✅ <b>{name} recovered</b> on {host} — now {ev['value']:.0f}{unit}"
     sev = ev["severity"]
     icon = "🔴" if sev == "crit" else "🟠"
     thr = ev.get("crit") if sev == "crit" else ev.get("warn")
-    return (f"{icon} <b>{name} {sev.upper()}</b> on {host} — "
+    return (f"{icon} <b>{name} {html.escape(str(sev).upper())}</b> on {host} — "
             f"{ev['value']:.0f}{unit} (≥ {thr}{unit})")
 
 
 def format_container_telegram(ev, label):
     """Render one container start/stop event as a Telegram HTML message."""
+    safe_label = html.escape(str(label or "host"))
+    safe_name = html.escape(str(ev.get("name", "")))
     if ev["kind"] == "ctr_start":
-        return f"🟢 <b>container started</b> on {label} — <code>{ev['name']}</code>"
-    return f"🔴 <b>container stopped</b> on {label} — <code>{ev['name']}</code>"
+        return f"🟢 <b>container started</b> on {safe_label} — <code>{safe_name}</code>"
+    return f"🔴 <b>container stopped</b> on {safe_label} — <code>{safe_name}</code>"
 
 
 class Sampler:
@@ -1051,9 +1128,9 @@ class Sampler:
         except re.error:
             pass  # keep the compiled default if stored value is invalid
         raw_min_gb = startup_cfg.get("disk_min_gb", DEFAULTS["disk_min_gb"])
-        self._disk_min_gb = float(raw_min_gb) if (
-            not isinstance(raw_min_gb, bool) and
-            isinstance(raw_min_gb, (int, float)) and raw_min_gb >= 0) else 1
+        self._disk_min_gb = float(raw_min_gb) if _is_finite_num(raw_min_gb) and raw_min_gb >= 0 else 1.0
+        self._docker_every = max(1, round(4.0 / TICK))
+        self._smart_every = max(1, round(60.0 / TICK))
 
         self.snapshot = {}
         self.lock = threading.Lock()
@@ -1082,12 +1159,14 @@ class Sampler:
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
+        # Sample immediately before sleeping so startup never stalls waiting for
+        # a long configured tick_seconds (which would trip Docker HEALTHCHECK).
         while True:
-            time.sleep(TICK)
             try:
                 self._sample()
             except Exception as e:  # keep the loop alive no matter what
                 print(f"sampler error: {e}", file=sys.stderr)
+            time.sleep(TICK)
 
     def _sample(self):
         now = time.monotonic()
@@ -1111,13 +1190,13 @@ class Sampler:
         self._prev_net = cur_net
         self._prev_t = now
 
-        # docker forks a process, so poll it less often than the cheap files
+        # docker forks a process, so poll it on ~4s wall-clock cadence
         self._tick_n += 1
-        if self._tick_n % DOCKER_EVERY == 0:
+        if self._tick_n % self._docker_every == 0:
             self._docker = docker_ps()
-        # SMART on its own slow cadence; re-read the toggle here (cheap at 60s)
-        # so flipping it in settings takes effect without a restart
-        if self._tick_n % SMART_EVERY == 0:
+        # SMART on its own ~60s cadence; re-read the toggle here so flipping it
+        # in settings takes effect without a restart
+        if self._tick_n % self._smart_every == 0:
             enabled = load_config().get("smart_enabled", DEFAULTS["smart_enabled"])
             self._smart = smart_data() if enabled else None
 
@@ -1127,16 +1206,10 @@ class Sampler:
         # reclaimable cache as free, unlike naive total-minus-free
         mem_used = mem_total - mi.get("MemAvailable", 0)
 
-        temp_raw = read_file(f"{SYS}/class/thermal/thermal_zone0/temp", "0")  # millidegrees C
         freq_raw = read_file(
             f"{SYS}/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "0")  # kHz
 
-        raw_disks = disks()
-        # disk_min_gb post-filter: disks() already drops volumes < 1 GB;
-        # this lets users raise the floor further without touching disks()
-        if self._disk_min_gb > 1:
-            min_bytes = self._disk_min_gb * (1 << 30)
-            raw_disks = [d for d in raw_disks if d["total"] >= min_bytes]
+        raw_disks = disks(self._disk_min_gb)
 
         snap = {
             "t": time.time(),
@@ -1150,7 +1223,7 @@ class Sampler:
                     "avg": round(sum(cores) / len(cores), 1) if cores else 0,
                     "freq_mhz": int(freq_raw) // 1000 if freq_raw.isdigit() else 0},
             "fan": fan_stats(),
-            "temp_c": int(temp_raw) / 1000 if temp_raw.isdigit() else None,
+            "temp_c": cpu_temp_c(),
             "mem": {"total": mem_total, "used": mem_used,
                     "swap_total": mi.get("SwapTotal", 0),
                     "swap_used": mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)},
@@ -1231,33 +1304,60 @@ class Sampler:
             return dict(self.snapshot)
 
 
-# Seed before constructing the Sampler so load_config() in __init__ sees
-# config.json on a fresh install (seed_data is called again in main() but
-# that runs after the Sampler is already alive).
-seed_data()
-SAMPLER = Sampler()
+# Lazily initialized on first request or in main() so importing server.py in
+# unit tests stays side-effect-free (no ./data writes, forks, or threads).
+SAMPLER = None
+_sampler_init_lock = threading.Lock()
+
+
+def get_sampler():
+    global SAMPLER
+    if SAMPLER is None:
+        with _sampler_init_lock:
+            if SAMPLER is None:
+                seed_data()
+                SAMPLER = Sampler()
+    return SAMPLER
 
 
 # ------------------------------------------------------------------ server
 
 def _rate_check(ip):
     """Return (allowed, retry_after_seconds). Lazy-evicts expired entries."""
+    now = time.time()
     with _login_attempts_lock:
-        count, until = _login_attempts.get(ip, (0, 0))
-        if until and time.time() < until:
-            return False, int(until - time.time())
-        if until:  # lockout expired — clean up the entry
+        entry = _login_attempts.get(ip)
+        if not entry:
+            return True, 0
+        count, until, last = entry if len(entry) == 3 else (entry[0], entry[1], now)
+        if until and now < until:
+            return False, max(1, math.ceil(until - now))
+        if (until and now >= until) or (not until and now - last >= RATE_LOCK):
             del _login_attempts[ip]
         return True, 0
 
 
 def _rate_fail(ip):
     """Record a failed attempt; apply lockout if threshold crossed."""
+    now = time.time()
     with _login_attempts_lock:
-        count, until = _login_attempts.get(ip, (0, 0))
+        if len(_login_attempts) > 256:
+            stale = [
+                k for k, v in _login_attempts.items()
+                if (v[1] and now >= v[1]) or (not v[1] and len(v) == 3 and now - v[2] >= RATE_LOCK)
+            ]
+            for k in stale:
+                del _login_attempts[k]
+        entry = _login_attempts.get(ip)
+        if entry:
+            count, until, last = entry if len(entry) == 3 else (entry[0], entry[1], now)
+            if (until and now >= until) or (not until and now - last >= RATE_LOCK):
+                count, until = 0, 0
+        else:
+            count, until = 0, 0
         count += 1
-        new_until = time.time() + RATE_LOCK if count >= RATE_MAX else 0
-        _login_attempts[ip] = (count, new_until)
+        new_until = now + RATE_LOCK if count >= RATE_MAX else 0
+        _login_attempts[ip] = (count, new_until, now)
 
 
 def _rate_clear(ip):
@@ -1265,10 +1365,15 @@ def _rate_clear(ip):
     with _login_attempts_lock:
         _login_attempts.pop(ip, None)
 
+
+def _reject_nonstandard_json(_constant):
+    raise ValueError("non-standard JSON constant")
+
+
 class Handler(BaseHTTPRequestHandler):
     """Routes — public: / (UI shell) · /api/health · /api/auth/status ·
     POST /api/setup|login|logout. Auth-gated: /api/stats · /api/links ·
-    /api/categories · /api/config (GET+POST) · /events (SSE).
+    /api/categories · /api/config (GET+POST) · POST /api/alerts/test · /events (SSE).
 
     ThreadingHTTPServer gives each request its own thread, which is what
     lets long-lived /events connections coexist with normal page loads.
@@ -1278,22 +1383,31 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quiet
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError, TimeoutError):
+            pass  # browser closed/reset an idle HTTP/1.1 keep-alive socket
+
     def _send(self, code, body, ctype="text/plain; charset=utf-8", headers=()):
         data = body if isinstance(body, bytes) else body.encode()
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        for name, value in headers:
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in headers:
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _json(self, code, obj, headers=()):
-        self._send(code, json.dumps(obj), "application/json", headers)
+        self._send(code, json.dumps(obj, allow_nan=False), "application/json", headers)
 
     def _body(self):
-        """Parse a JSON request body, or None if absent/oversized/malformed."""
+        """Parse a strict JSON request body, or None if absent/oversized/malformed."""
         try:
             n = int(self.headers.get("Content-Length", 0))
         except ValueError:
@@ -1301,9 +1415,19 @@ class Handler(BaseHTTPRequestHandler):
         if n <= 0 or n > 1_000_000:  # 1 MB ceiling — these are tiny config blobs
             return None
         try:
-            return json.loads(self.rfile.read(n).decode())
+            return json.loads(self.rfile.read(n).decode(),
+                              parse_constant=_reject_nonstandard_json)
         except (ValueError, UnicodeDecodeError):
             return None
+
+    def _same_origin(self):
+        """Block cross-origin browser POSTs (including sibling ports on the same IP,
+        which share SameSite=Strict cookie scope because SameSite ignores port)."""
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host")
+        if not origin or not host:
+            return True
+        return urllib.parse.urlparse(origin).netloc.lower() == host.strip().lower()
 
     def _authed(self):
         """Username from a valid session cookie, or None."""
@@ -1345,7 +1469,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(401, {"error": "auth required"})
             return
         if path == "/api/stats":
-            self._json(200, SAMPLER.get())
+            self._json(200, get_sampler().get())
         elif path == "/api/links":
             try:
                 with open(data_path("links.json"), "rb") as f:
@@ -1364,6 +1488,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "not found")
 
     def do_POST(self):
+        if not self._same_origin():
+            return self._json(403, {"error": "cross-origin request blocked"})
         path = self.path.split("?")[0]
         # --- public auth endpoints ---
         if path == "/api/setup":
@@ -1377,6 +1503,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(401, {"error": "auth required"})
         if path == "/api/auth/change-password":
             return self._do_change_password()
+        if path == "/api/alerts/test":
+            return self._do_test_alert()
         body = self._body()
         if body is None:
             return self._json(400, {"error": "invalid JSON body"})
@@ -1397,6 +1525,51 @@ class Handler(BaseHTTPRequestHandler):
         # echo the merged config back so the UI re-syncs; ok for the rest too
         if path == "/api/config":
             return self._json(200, public_config(load_config()))
+        self._json(200, {"ok": True})
+
+    def _do_test_alert(self):
+        """Send a synchronous test notification to configured Discord/Telegram targets."""
+        body = self._body()
+        if body is not None and not isinstance(body, dict):
+            return self._json(400, {"error": "invalid JSON body"})
+        cfg = load_config()
+        wh = cfg.get("alerts", {}).get("webhook", {})
+        url = str((body or {}).get("discord_url", wh.get("discord_url", "")) or "").strip()[:512]
+        tg_token = str((body or {}).get("telegram_bot_token", wh.get("telegram_bot_token", "")) or "").strip()[:200]
+        tg_chat = str((body or {}).get("telegram_chat_id", wh.get("telegram_chat_id", "")) or "").strip()[:50]
+        if not _valid_webhook_url(url):
+            return self._json(400, {"error": "discord_url must be a valid https:// webhook URL"})
+        if not url and not (tg_token and tg_chat):
+            return self._json(400, {"error": "configure Discord or Telegram webhook fields first"})
+        label = cfg.get("name") or get_sampler().get().get("host") or socket.gethostname()
+        errors = []
+        if url:
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps({"content": f"🔔 **vitaldeck test alert** on {label}"}).encode(),
+                    headers={"Content-Type": "application/json", "User-Agent": "vitaldeck/1.0"},
+                )
+                urllib.request.urlopen(req, timeout=5)
+            except Exception as e:
+                errors.append(f"Discord: {e}")
+        if tg_token and tg_chat:
+            try:
+                tg_url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+                req = urllib.request.Request(
+                    tg_url,
+                    data=json.dumps({
+                        "chat_id": tg_chat,
+                        "text": f"🔔 <b>vitaldeck test alert</b> on {html.escape(str(label))}",
+                        "parse_mode": "HTML",
+                    }).encode(),
+                    headers={"Content-Type": "application/json", "User-Agent": "vitaldeck/1.0"},
+                )
+                urllib.request.urlopen(req, timeout=5)
+            except Exception as e:
+                errors.append(f"Telegram: {e}")
+        if errors:
+            return self._json(502, {"error": "; ".join(errors)})
         self._json(200, {"ok": True})
 
     def _do_setup(self):
@@ -1465,9 +1638,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
+        sampler = get_sampler()
         try:
-            while True:
-                payload = json.dumps(SAMPLER.get())
+            while self._authed():
+                payload = json.dumps(sampler.get(), allow_nan=False)
                 self.wfile.write(f"data: {payload}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(TICK)
@@ -1494,12 +1668,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global PORT
+    PORT = _resolve_port()
     # populate the writable data dir from the baked defaults before anything
     # reads it — this is what lets a fresh install boot with no config files
     seed_data()
+    sampler = get_sampler()
     # wait for the first sample so the page never renders empty
-    while not SAMPLER.get():
-        time.sleep(0.1)
+    while not sampler.get():
+        time.sleep(0.05)
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"vitaldeck on http://0.0.0.0:{PORT}")
     srv.serve_forever()
