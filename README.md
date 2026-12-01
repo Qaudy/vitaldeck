@@ -20,7 +20,7 @@ Panels:
 - **Memory** — ring gauge of used RAM
 - **Fan** — live Raspberry Pi PWM fan RPM and commanded power percentage in Vitals. Reads the `pwmfan` hwmon device by name through `HOST_SYS`, not a hardcoded hwmon index. Zero RPM is shown as stopped; absent/unreadable sensors show Unavailable. Read-only monitoring: this never changes fan control. Power percentage is PWM duty, not a percentage of rated RPM.
 
-Fan regression checks: `python3 -m unittest test_fan -v` and `node test_fan_ui.js` (Node is needed only for the UI test).
+Fan & server regression checks: `python3 -m unittest discover -v` (and `node test_fan_ui.js` when Node is available).
 - **Network** — per-interface rx/tx throughput sparklines
 - **Disks** — usage bars for every real volume above your configured size threshold
 - **Disk health (SMART)** — per-drive SMART status, temperature, age, and wear; hides itself when SMART can't be read
@@ -230,8 +230,10 @@ The setup wizard will reappear on the next page load. All other settings
 
 ## Deployment notes
 
-- **`network_mode: host` is required** so `/proc/net/dev` sees the host's real
-  interfaces and so the dashboard is reachable on `:8800` without a port map.
+- **`network_mode: host` is the default** so the dashboard is reachable on `:8800`
+  without a port map. Bridge networking with `ports:` (for example binding only to
+  a Tailscale IP) also sees the host's real network interfaces via `/proc/1/net/dev`
+  as long as `/proc:/host/proc:ro` is mounted.
 - The host's `/proc`, `/sys`, `/`, and the Docker socket are all mounted
   **read-only**.
 - The `vitaldeck-data` named volume holds your settings and admin account.

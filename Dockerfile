@@ -7,7 +7,7 @@ FROM python:3.12-alpine
 RUN apk add --no-cache docker-cli smartmontools
 
 WORKDIR /app
-COPY server.py test_fan.py test_fan_ui.js README.md Dockerfile ./
+COPY server.py test_fan.py test_server.py test_fan_ui.js README.md Dockerfile ./
 # baked-in seed defaults; seed_data() copies these into DATA_DIR on first run so
 # a fresh install works with zero config files (they are NOT the live files).
 COPY links.example.json config.example.json categories.example.json ./
