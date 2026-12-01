@@ -52,13 +52,13 @@
 
   /* ---- header ---- */
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px 22px; padding: 6px 4px 20px; }
-  .logo {
-    font-size: 34px; font-weight: 800; letter-spacing: .14em;
+  .logo { font-size: 34px; font-weight: 800; letter-spacing: .14em; }
+  .logo > span {
     background: linear-gradient(90deg, var(--cyan), var(--violet) 55%, var(--pink));
     -webkit-background-clip: text; background-clip: text; color: transparent;
     text-shadow: 0 0 38px rgba(120,90,255,.45);
   }
-  .logo small { font-size: 13px; letter-spacing: .3em; color: var(--dim); -webkit-text-fill-color: var(--dim); margin-left: 8px; }
+  .logo small { font-size: 13px; letter-spacing: .3em; color: var(--dim); margin-left: 8px; }
   .meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-left: auto; font-family: var(--mono); font-size: 13px; color: var(--dim); align-items: baseline; }
   .meta b { color: var(--text); font-weight: 600; }
   #clock { font-size: 17px; color: var(--cyan); }
@@ -98,13 +98,13 @@
   .ring .arc { stroke-linecap: round; transition: stroke-dashoffset .6s ease, stroke .6s; }
   .ring .mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   .ring .mid b { font-family: var(--mono); font-size: 19px; font-weight: 600; }
-  .ring .mid span { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  .ring .mid span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
   .ring .sub { position: absolute; left: 0; right: 0; bottom: -20px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--dim); }
 
   /* disks */
   .fan-vital { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--card-edge); }
   .fan-vital .fan-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; font-family: var(--mono); font-size: 12px; }
-  .fan-vital .fan-label { color: var(--dim); font-size: 10px; letter-spacing: .14em; }
+  .fan-vital .fan-label { color: var(--dim); font-size: 11px; letter-spacing: .14em; }
   .fan-vital b { margin-left: auto; font-size: 14px; }
   .fan-vital .fan-power { color: var(--dim); font-size: 11px; }
   .fan-vital .fan-track { height: 4px; margin-top: 8px; background: rgba(255,255,255,.07); border-radius: 3px; overflow: hidden; }
@@ -127,7 +127,7 @@
   .smart .hd i.up { background: var(--green); box-shadow: 0 0 7px var(--green); }
   .smart .hd i.down { background: var(--red); box-shadow: 0 0 7px var(--red); }
   .smart .model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .smart .badge { margin-left: auto; flex: none; font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--card-edge); color: var(--green); }
+  .smart .badge { margin-left: auto; flex: none; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--card-edge); color: var(--green); }
   .smart .badge.bad { color: var(--red); border-color: var(--red); }
   .smart .sub { font-family: var(--mono); font-size: 11.5px; color: var(--dim); margin-top: 4px; }
   .smart.warn .sub { color: var(--amber); }
@@ -162,7 +162,7 @@
   .links a span { font-size: 11.5px; color: var(--dim); font-family: var(--mono); }
   .links a em { font-size: 18px; font-style: normal; }
 
-  footer { text-align: center; color: var(--dim); font-family: var(--mono); font-size: 11.5px; margin-top: 26px; opacity: .7; }
+  footer { text-align: center; color: var(--dim); font-family: var(--mono); font-size: 12px; margin-top: 26px; }
 
   /* ---- header action buttons (gear / logout) ---- */
   .iconbtn { cursor: pointer; background: none; border: none; color: var(--dim); font-size: 18px; line-height: 1; padding: 2px 4px; transition: color .2s, transform .2s; }
@@ -176,7 +176,7 @@
   .panel h2 { font-size: 13px; letter-spacing: .18em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; }
   .panel .lead { font-size: 13px; color: var(--dim); margin-bottom: 18px; }
   .field { display: block; margin-bottom: 14px; }
-  .field > span { display: block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin-bottom: 5px; }
+  .field > span:first-child { display: block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin-bottom: 5px; }
   input[type=text], input[type=password], input[type=number], select {
     width: 100%; background: rgba(255,255,255,.04); border: 1px solid var(--card-edge);
     border-radius: 9px; padding: 9px 11px; color: var(--text); font: inherit; font-size: 14px; }
@@ -422,16 +422,16 @@
       <label class="field"><span>Disk warn % — bar turns amber above this</span>
         <input type="number" id="setDiskWarn" min="0" max="100" step="1" value="80"></label>
       <label class="toggle" style="margin-top:4px"><input type="checkbox" id="setSmart"> Show disk health (SMART) panel</label>
-      <span style="font-size:11px;color:var(--dim);margin-top:5px;display:block">Needs <code style="font-family:var(--mono)">smartctl</code> plus device access (see README). The panel is hidden automatically when SMART can't be read.</span>
+      <span style="font-size:12px;color:var(--dim);margin-top:5px;display:block">Needs <code style="font-family:var(--mono)">smartctl</code> plus device access (see README). The panel is hidden automatically when SMART can't be read.</span>
       <hr style="border:none;border-top:1px solid var(--card-edge);margin:18px 0">
-      <p style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-bottom:12px">Server settings <span style="font-size:10px;text-transform:none;letter-spacing:0">(restart to apply)</span></p>
+      <p style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-bottom:12px">Server settings <span style="font-size:11px;text-transform:none;letter-spacing:0">(restart to apply)</span></p>
       <label class="field"><span>Sample interval (seconds)</span>
         <input type="number" id="setTick" min="0.5" max="60" step="0.5" value="2"></label>
       <label class="field"><span>Hide disks smaller than (GB)</span>
         <input type="number" id="setDiskMin" min="0" max="1000" step="1" value="1"></label>
       <label class="field"><span>Interface skip regex</span>
         <input type="text" id="setIfaceSkip" placeholder="^(lo|docker\d+|…)$">
-        <span style="font-size:11px;color:var(--dim);margin-top:5px;display:block">Interfaces matching this pattern are hidden from the Network panel. Default skips: <code style="font-family:var(--mono)">lo</code> (loopback), <code style="font-family:var(--mono)">docker\d+</code> (docker bridges), <code style="font-family:var(--mono)">br-*</code> (bridge interfaces), <code style="font-family:var(--mono)">veth*</code> (veth pairs).</span></label>
+        <span style="font-size:12px;color:var(--dim);margin-top:5px;display:block">Interfaces matching this pattern are hidden from the Network panel. Default skips: <code style="font-family:var(--mono)">lo</code> (loopback), <code style="font-family:var(--mono)">docker\d+</code> (docker bridges), <code style="font-family:var(--mono)">br-*</code> (bridge interfaces), <code style="font-family:var(--mono)">veth*</code> (veth pairs).</span></label>
       <hr style="border:none;border-top:1px solid var(--card-edge);margin:18px 0">
       <p style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-bottom:12px">Change password</p>
       <label class="field"><span>Current password</span><input type="password" id="cpCurrent" autocomplete="current-password"></label>
